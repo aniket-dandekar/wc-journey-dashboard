@@ -1,0 +1,202 @@
+import "server-only";
+import type postgres from "postgres";
+import { db } from "./db";
+import type { Filters } from "./filters";
+import { netCase, pubCase, landingCase, INJECTOR_RX, CLICK_RX, OWN_SOURCES } from "./classify";
+
+/* ------------------------------------------------------------------ */
+/* One summary row per session, built from the events in the range.   */
+/* ------------------------------------------------------------------ */
+
+const SESSION_CTE = `
+pp as (select $3::text[] as own, $4::text as net, $5::text as src, $6::text as actor, $7::text as q, $8::text as qlike),
+ev as (
+  select id, y, fr, u, e, ts_server, sid, vid,
+    case when jsonb_typeof(e->'tg') = 'object' then e->'tg' end as tg
+  from public.wj_events
+  where ts_server >= $1 and ts_server < $2 and sid <> '' and sid <> 'TEST'
+),
+s0 as (
+  select sid, min(vid) as vid, min(ts_server) as t0, max(ts_server) as t1, count(*)::int as n_ev,
+    (array_agg(u order by ts_server, id) filter (where y = 'pv' and fr = 0 and e->>'ns' = '1'))[1] as landing,
+    (array_agg(tg order by ts_server, id) filter (where y = 'pv' and fr = 0 and e->>'ns' = '1'))[1] as landing_tg,
+    (array_agg(e->>'r' order by ts_server, id) filter (where y = 'pv' and fr = 0 and e->>'ns' = '1'))[1] as landing_ref,
+    coalesce(bool_or(e->>'mob' = '1'), false) as mob,
+    count(*) filter (where y = 'ckw')::int as n_wipe,
+    count(*) filter (where y in ('ifr', 'ifl') or (y = 'pv' and fr > 0))::int as n_frame,
+    count(*) filter (where y in ('net', 'scr') and (u ~* '${INJECTOR_RX}' or (u ~* 'failed\\.js' and u !~* 'id=undefined')))::int as n_injector,
+    count(*) filter (where y = 'net' and u ~* '${CLICK_RX}')::int as n_click,
+    count(*) filter (where y = 'cw' and e->>'act' = '1')::int as n_cartw,
+    coalesce(bool_or(y in ('co', 'cos')), false) as checkout,
+    (array_agg(e->'a' order by ts_server desc, id desc) filter (where y = 'cos'))[1] as co_attrs,
+    (array_agg(e->>'tok' order by ts_server desc, id desc) filter (where y = 'cos'))[1] as cart_token,
+    (array_agg(e->>'tok' order by ts_server, id) filter (where y = 'cs0'))[1] as start_token,
+    array_agg(tg order by ts_server, id) filter (where tg is not null and (y = 'url'
+        or (y = 'pv' and fr = 0 and coalesce(e->>'ns', '0') <> '1' and coalesce(e->>'nt', '') <> 'back_forward'))) as mid_tgs,
+    (array_agg(tg order by ts_server desc, id desc) filter (where tg is not null and y = 'pv' and fr > 0))[1] as frame_tg,
+    array_remove(array_agg(distinct case when y in ('net', 'scr') and not (u ~* 'failed\\.js' and u ~* 'id=undefined')
+        then lower(substring(u from '^https?://([^/:?#]+)')) end), null) as actors
+  from ev group by sid
+),
+s1 as (
+  select s0.*,
+    (select count(*) from unnest(mid_tgs) m where m is distinct from landing_tg)::int as n_rewrite,
+    coalesce(frame_tg, (select m from unnest(mid_tgs) with ordinality x(m, o)
+        where m is distinct from landing_tg order by o desc limit 1)) as injected_tg
+  from s0
+),
+s as (
+  select s1.*,
+    ${landingCase("landing", "landing_tg", "landing_ref")} as source,
+    ${netCase("injected_tg")} as injected_net,
+    ${pubCase("injected_tg")} as injected_pub,
+    ${netCase("co_attrs")} as checkout_net,
+    ${pubCase("co_attrs")} as checkout_pub,
+    (n_wipe + n_rewrite + n_frame + n_injector + n_cartw) > 0 as injected
+  from s1
+),
+sx as (
+  select s.*,
+    (checkout and checkout_net is not null and checkout_net <> all($3::text[])
+      and checkout_net is distinct from source) as hijack
+  from s
+)`;
+
+export type SessionRow = {
+  sid: string; vid: string; t0: Date; t1: Date; n_ev: number;
+  landing: string | null; landing_ref: string | null; source: string; mob: boolean;
+  n_wipe: number; n_rewrite: number; n_frame: number; n_injector: number; n_click: number; n_cartw: number;
+  injected: boolean; injected_net: string | null; injected_pub: string | null;
+  checkout: boolean; cart_token: string | null; checkout_net: string | null; checkout_pub: string | null;
+  hijack: boolean; actors: string[];
+};
+
+function where(f: Filters): string {
+  // built only from fixed fragments; user values go in as parameters $4…$8
+  const w: string[] = [];
+  const flag: Record<string, string> = {
+    any: "injected", wipe: "n_wipe > 0", rewrite: "n_rewrite > 0", frame: "n_frame > 0",
+    injector: "n_injector > 0", click: "n_click > 0", checkout: "checkout", hijack: "hijack", clean: "not injected",
+  };
+  if (flag[f.flag]) w.push(flag[f.flag]);
+  if (f.net) w.push("(injected_net = $4 or checkout_net = $4)");
+  if (f.src) w.push("source = $5");
+  if (f.actor) w.push("$6 = any(actors)");
+  if (f.device === "mobile") w.push("mob");
+  if (f.device === "desktop") w.push("not mob");
+  if (f.q) w.push("(sid = $7 or vid = $7 or cart_token = $7 or start_token = $7 or landing ilike $8)");
+  return w.length ? "where " + w.join(" and ") : "";
+}
+
+function params(f: Filters) {
+  return [f.from, f.to, OWN_SOURCES, f.net, f.src, f.actor.toLowerCase(), f.q, `%${f.q}%`];
+}
+
+async function run<T>(sql: postgres.Sql, text: string, f: Filters): Promise<T[]> {
+  return (await sql.unsafe(text, params(f) as never[])) as unknown as T[];
+}
+
+/* ------------------------------------------------------------------ */
+
+export type Overview = {
+  sessions: number; injected: number; wipe: number; rewrite: number; frame: number; injector: number;
+  click: number; checkouts: number; checkoutsInjected: number; hijack: number; visitors: number; mobile: number;
+};
+
+export async function getOverview(f: Filters) {
+  const sql = await db();
+  const w = where(f);
+  const [kpi] = await run<Overview>(sql, `with ${SESSION_CTE}
+    select count(*)::int as sessions, count(*) filter (where injected)::int as injected,
+      count(*) filter (where n_wipe > 0)::int as wipe, count(*) filter (where n_rewrite > 0)::int as rewrite,
+      count(*) filter (where n_frame > 0)::int as frame, count(*) filter (where n_injector > 0)::int as injector,
+      count(*) filter (where n_click > 0)::int as click, count(*) filter (where checkout)::int as checkouts,
+      count(*) filter (where checkout and injected)::int as "checkoutsInjected",
+      count(*) filter (where hijack)::int as hijack, count(distinct vid)::int as visitors,
+      count(*) filter (where mob)::int as mobile
+    from sx ${w}`, f);
+
+  const spanH = (f.to.getTime() - f.from.getTime()) / 3600e3;
+  const unit = spanH > 72 ? "day" : "hour";
+  const series = await run<{ b: string; sessions: number; injected: number; checkouts: number }>(sql, `with ${SESSION_CTE}
+    select to_char(date_trunc('${unit}', t0 at time zone 'Asia/Kolkata'), 'YYYY-MM-DD"T"HH24:MI') as b, count(*)::int as sessions,
+      count(*) filter (where injected)::int as injected, count(*) filter (where checkout)::int as checkouts
+    from sx ${w} group by 1 order by 1`, f);
+
+  const byNet = await run<{ net: string; pub: string | null; sessions: number; checkouts: number; hijacks: number }>(sql, `with ${SESSION_CTE}
+    select injected_net as net, injected_pub as pub, count(*)::int as sessions,
+      count(*) filter (where checkout)::int as checkouts, count(*) filter (where hijack)::int as hijacks
+    from sx ${w ? w + " and" : "where"} injected and injected_net is not null
+    group by 1, 2 order by 3 desc limit 25`, f);
+
+  const actors = await run<{ actor: string; sessions: number; wipes: number; checkouts: number }>(sql, `with ${SESSION_CTE}
+    select a as actor, count(*)::int as sessions, count(*) filter (where n_wipe > 0)::int as wipes,
+      count(*) filter (where checkout)::int as checkouts
+    from sx cross join lateral unnest(actors) a ${w} group by 1 order by 2 desc limit 25`, f);
+
+  const sources = await run<{ source: string; sessions: number; injected: number; checkouts: number; hijacks: number }>(sql, `with ${SESSION_CTE}
+    select source, count(*)::int as sessions, count(*) filter (where injected)::int as injected,
+      count(*) filter (where checkout)::int as checkouts, count(*) filter (where hijack)::int as hijacks
+    from sx ${w} group by 1 order by 2 desc limit 20`, f);
+
+  return { kpi, series, unit, byNet, actors, sources };
+}
+
+export const PAGE_SIZE = 50;
+
+export async function getSessions(f: Filters, onlyCheckouts = false) {
+  const sql = await db();
+  let w = where(f);
+  if (onlyCheckouts) w = w ? w + " and checkout" : "where checkout";
+  const rows = await run<SessionRow & { total: number }>(sql, `with ${SESSION_CTE}
+    select sid, vid, t0, t1, n_ev, landing, landing_ref, source, mob, n_wipe, n_rewrite, n_frame, n_injector, n_click,
+      n_cartw, injected, injected_net, injected_pub, checkout, cart_token, checkout_net, checkout_pub, hijack, actors,
+      count(*) over ()::int as total
+    from sx ${w} order by t0 desc limit ${PAGE_SIZE} offset ${(f.page - 1) * PAGE_SIZE}`, f);
+  return { rows, total: rows[0]?.total ?? 0 };
+}
+
+/** Options for the filter dropdowns (what exists in the range). */
+export async function getFacets(f: Filters) {
+  const sql = await db();
+  const [r] = await run<{ nets: string[]; sources: string[]; actors: string[] }>(sql, `with ${SESSION_CTE}
+    select
+      coalesce((select array_agg(distinct n order by n) from (select injected_net n from sx union select checkout_net from sx) z where n is not null), '{}') as nets,
+      coalesce((select array_agg(distinct source order by source) from sx), '{}') as sources,
+      coalesce((select array_agg(distinct a order by a) from sx, unnest(actors) a), '{}') as actors`, f);
+  return r ?? { nets: [], sources: [], actors: [] };
+}
+
+/** Everything for an export (no paging; capped). */
+export async function getSessionsAll(f: Filters, onlyCheckouts: boolean) {
+  const sql = await db();
+  let w = where(f);
+  if (onlyCheckouts) w = w ? w + " and checkout" : "where checkout";
+  return run<SessionRow>(sql, `with ${SESSION_CTE}
+    select sid, vid, t0, t1, n_ev, landing, landing_ref, source, mob, n_wipe, n_rewrite, n_frame, n_injector, n_click,
+      n_cartw, injected, injected_net, injected_pub, checkout, cart_token, checkout_net, checkout_pub, hijack, actors
+    from sx ${w} order by t0 desc limit 20000`, f);
+}
+
+/* ------------------------------------------------------------------ */
+/* One session: every stored event in order.                          */
+/* ------------------------------------------------------------------ */
+
+export type EventRow = {
+  id: string; ts_server: Date; t_client: string | null; y: string; fr: number; u: string | null;
+  pid: string; org: string; ua: string; cc: string; sv: string; e: Record<string, unknown>; inv: string[] | null;
+};
+
+export async function getSession(sid: string) {
+  const sql = await db();
+  const events = (await sql`
+    select id::text, ts_server, t_client::text, y, fr, u, pid, org, ua, cc, sv, e, inv
+    from public.wj_events where sid = ${sid} order by ts_server, f, ln, ix limit 2000`) as unknown as EventRow[];
+  if (!events.length) return null;
+  const vid = (await sql`select vid from public.wj_events where sid = ${sid} limit 1`)[0]?.vid as string;
+  const others = (await sql`
+    select sid, min(ts_server) as t0, count(*)::int as n, bool_or(y = 'cos') as checkout, bool_or(y = 'ckw') as wipe
+    from public.wj_events where vid = ${vid} and sid <> ${sid} group by sid order by 2 desc limit 30`) as unknown as
+    { sid: string; t0: Date; n: number; checkout: boolean; wipe: boolean }[];
+  return { sid, vid, events, others };
+}

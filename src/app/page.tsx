@@ -1,69 +1,103 @@
-import Image from "next/image";
+import { Suspense, type ReactNode } from "react";
+import Link from "next/link";
+import { filtersFrom, withParams, type SP } from "@/lib/filters";
+import { getOverview, getFacets } from "@/lib/queries";
+import { FilterBar } from "@/components/filter-bar";
+import { TimeChart } from "@/components/time-chart";
+import { Card, Kpi, NetPill, PageHead, Skeleton, Empty } from "@/components/ui";
+import { fmtNum, pct } from "@/lib/format";
 
-export default function Home() {
+export default function Page({ searchParams }: PageProps<"/">) {
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
+    <>
+      <PageHead title="Overview" sub="Every visit the tracker saw, and which ones show signs of tag injection or cookie stuffing." />
+      <Suspense fallback={<Skeleton />}>
+        <Overview sp={searchParams} />
+      </Suspense>
+    </>
+  );
+}
+
+async function Overview({ sp }: { sp: Promise<SP> }) {
+  const f = await filtersFrom(sp);
+  const [o, facets] = await Promise.all([getOverview(f), getFacets(f)]);
+  const k = o.kpi;
+  const link = (change: Record<string, string | null>) => withParams("/sessions", { ...f, page: 1 }, change);
+  return (
+    <>
+      <FilterBar base="/" f={f} facets={facets} show={["net", "src", "actor", "device"]} />
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Kpi label="Sessions" value={k.sessions} href={link({})} hint={`${fmtNum(k.visitors)} visitors · ${pct(k.mobile, k.sessions)} on mobile`} />
+        <Kpi label="With injection signs" value={k.injected} of={k.sessions} tone="alert" href={link({ flag: "any" })} />
+        <Kpi label="Reached checkout" value={k.checkouts} of={k.sessions} href={withParams("/checkouts", { ...f, page: 1 }, {})} />
+        <Kpi label="Checkouts with injection signs" value={k.checkoutsInjected} of={k.checkouts} tone="alert" href={withParams("/checkouts", { ...f, page: 1 }, { flag: "any" })} />
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <Kpi label="Cookie wipes" value={k.wipe} of={k.sessions} tone="alert" href={link({ flag: "wipe" })} />
+        <Kpi label="Tags rewritten / forced" value={k.rewrite} of={k.sessions} tone="alert" href={link({ flag: "rewrite" })} />
+        <Kpi label="Site in hidden frame" value={k.frame} of={k.sessions} tone="alert" href={link({ flag: "frame" })} />
+        <Kpi label="Injector server calls" value={k.injector} of={k.sessions} tone="alert" href={link({ flag: "injector" })} />
+        <Kpi label="Clicks minted on site" value={k.click} of={k.sessions} href={link({ flag: "click" })} />
+        <Kpi label="Checkout tag ≠ landing" value={k.hijack} of={k.checkouts} tone="alert" href={withParams("/checkouts", { ...f, page: 1 }, { flag: "hijack" })} hint="Checkout cart carries an affiliate tag from a different source than the one the visitor landed from" />
+      </div>
+
+      <Card title="Sessions over time" className="mt-4">
+        <TimeChart data={o.series} unit={o.unit as "hour" | "day"} />
+      </Card>
+
+      <div className="mt-4 grid gap-4 xl:grid-cols-2">
+        <Card title="Who the injected tags name" sub="Network and publisher in tags that appeared without a click">
+          {o.byNet.length ? (
+            <Table
+              head={["Network · publisher", "Sessions", "Checkouts", "≠ landing"]}
+              rows={o.byNet.map((r) => [
+                <Link key="n" href={link({ flag: "any", net: r.net })}><NetPill name={r.net} pub={r.pub} /></Link>,
+                fmtNum(r.sessions), fmtNum(r.checkouts), fmtNum(r.hijacks),
+              ])}
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+          ) : <Empty>No injected tags in this range.</Empty>}
+        </Card>
+        <Card title="Scripts and servers that acted" sub="Hosts behind injector calls, click requests and injected scripts">
+          {o.actors.length ? (
+            <Table
+              head={["Host", "Sessions", "With cookie wipe", "Checkouts"]}
+              rows={o.actors.map((r) => [
+                <Link key="a" href={link({ actor: r.actor })} className="font-mono text-[12px] text-accent hover:underline">{r.actor}</Link>,
+                fmtNum(r.sessions), fmtNum(r.wipes), fmtNum(r.checkouts),
+              ])}
+            />
+          ) : <Empty>No injector or click activity in this range.</Empty>}
+        </Card>
+      </div>
+
+      <Card title="Where visitors landed from" sub="Source of the first page of each session (tags, else referrer)" className="mt-4">
+        <Table
+          head={["Landing source", "Sessions", "With injection signs", "Checkouts", "Checkout tag ≠ landing"]}
+          rows={o.sources.map((r) => [
+            <Link key="s" href={link({ src: r.source })}><NetPill name={r.source} /></Link>,
+            fmtNum(r.sessions),
+            <span key="i" className="tnum">{fmtNum(r.injected)} <span className="text-muted">({pct(r.injected, r.sessions)})</span></span>,
+            fmtNum(r.checkouts), fmtNum(r.hijacks),
+          ])}
+        />
+      </Card>
+    </>
+  );
+}
+
+function Table({ head, rows }: { head: string[]; rows: ReactNode[][] }) {
+  return (
+    <table className="w-full text-left text-[13px]">
+      <thead className="border-b border-line text-[11px] uppercase tracking-wide text-muted">
+        <tr>{head.map((h, i) => <th key={h} className={`py-2 font-medium ${i ? "text-right" : ""}`}>{h}</th>)}</tr>
+      </thead>
+      <tbody>
+        {rows.map((r, i) => (
+          <tr key={i} className="border-b border-line/60 last:border-0">
+            {r.map((c, j) => <td key={j} className={`py-2 ${j ? "tnum text-right" : ""}`}>{c}</td>)}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
