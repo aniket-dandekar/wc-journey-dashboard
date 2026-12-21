@@ -11,6 +11,8 @@ export type Described = {
   hosts?: string[];
   list?: string[];
   attrs?: Record<string, string> | null;
+  /** outside requests in the 10 s before: [ms before start, ms before end, url] */
+  reqs?: [number, number, string][];
 };
 
 const INJ = /save-log|error-log|log-success|add_audience|track_event|permissions\.js|failed\.js/i;
@@ -24,8 +26,16 @@ function tagObj(v: unknown): Record<string, string> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, string>) : null;
 }
 
-/** Plain-language title for one stored event. */
+/** Plain-language title for one stored event, plus the outside requests that came just before it. */
 export function describe(y: string, fr: number, u: string | null, e: Record<string, unknown>): Described {
+  const d = describeOnly(y, fr, u, e);
+  const prev = e.prev as { rq?: unknown } | null | undefined;
+  const raw = Array.isArray(e.rq) ? e.rq : Array.isArray(prev?.rq) ? prev?.rq : null;
+  if (Array.isArray(raw) && raw.length) d.reqs = (raw as [number, number, string][]).slice().sort((a, b) => a[0] - b[0]);
+  return d;
+}
+
+function describeOnly(y: string, fr: number, u: string | null, e: Record<string, unknown>): Described {
   const tg = tagObj(e.tg);
   const by = Array.isArray(e.by) ? (e.by as string[]).filter(Boolean) : undefined;
   const inFrame = fr > 0 ? " (inside a frame)" : "";

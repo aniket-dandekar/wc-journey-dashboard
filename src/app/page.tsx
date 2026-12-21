@@ -70,6 +70,18 @@ async function Overview({ sp }: { sp: Promise<SP> }) {
         </Card>
       </div>
 
+      <Card title="Who was active just before a forced change" sub="Outside hosts with requests in the 10 s before a page switch, link rewrite, cookie wipe, hidden frame or cart write (tracker v0.2 onwards)" className="mt-4">
+        {o.suspects.length ? (
+          <Table
+            head={["Host", "Sessions", "With tag rewrite", "With cookie wipe"]}
+            rows={o.suspects.map((r) => [
+              <Link key="h" href={link({ actor: r.host })} className="font-mono text-[12px] text-accent hover:underline">{r.host}</Link>,
+              fmtNum(r.sessions), fmtNum(r.rewrites), fmtNum(r.wipes),
+            ])}
+          />
+        ) : <Empty>No data yet: this needs the updated tracker snippet on the site.</Empty>}
+      </Card>
+
       <Card title="Where visitors landed from" sub="Source of the first page of each session (tags, else referrer)" className="mt-4">
         <Table
           head={["Landing source", "Sessions", "With injection signs", "Checkouts", "Checkout tag ≠ landing"]}

@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { getSession, type EventRow } from "@/lib/queries";
 import { describe, CAT_STYLE, isTrackingHost, type Cat } from "@/lib/events";
 import { Card, PageHead, Skeleton } from "@/components/ui";
-import { fmtDur, fmtTime, shortUrl } from "@/lib/format";
+import { fmtDur, fmtTime, hostOf, shortUrl } from "@/lib/format";
 
 export default function Page({ params }: PageProps<"/sessions/[sid]">) {
   return (
@@ -170,6 +170,7 @@ function TimelineItem({ s, prev }: { s: Step; prev?: Step }) {
       {s.tags && <TagList tags={s.tags} />}
       {s.list && s.list.length > 0 && <div className="mt-1 break-words font-mono text-[11px] text-faint">{s.list.join(", ")}</div>}
       {s.attrs && <TagList tags={pickTags(s.attrs)} />}
+      {s.reqs && <Reqs reqs={s.reqs} pageSwitch={s.y === "pv"} />}
       <details className="mt-1">
         <summary className="cursor-pointer text-[11px] text-faint hover:text-muted">Raw event</summary>
         <pre className="mt-1 max-h-64 overflow-auto rounded-lg bg-bg p-2 text-[11px]">{JSON.stringify(s.e, null, 2)}</pre>
@@ -199,5 +200,26 @@ function CartDiff({ a, b }: { a: Record<string, string> | null; b: Record<string
         })}
       </tbody>
     </table>
+  );
+}
+
+function Reqs({ reqs, pageSwitch }: { reqs: [number, number, string][]; pageSwitch: boolean }) {
+  return (
+    <div className="mt-2 rounded-lg border border-orange-200 bg-orange-50/50 p-2 dark:border-orange-900 dark:bg-orange-950/20">
+      <div className="mb-1 text-[11px] font-semibold text-orange-900 dark:text-orange-200">
+        Outside requests in the 10 s before {pageSwitch ? "the page switched" : "this"} (most recent first)
+      </div>
+      <ul className="space-y-0.5">
+        {reqs.map(([b, , u], i) => {
+          const h = hostOf(u);
+          return (
+            <li key={i} className="flex gap-2 font-mono text-[11px]">
+              <span className="w-14 shrink-0 text-right tnum text-muted">{(b / 1000).toFixed(1)} s</span>
+              <span className="min-w-0 break-all"><b className="font-semibold">{h}</b>{u.slice(u.indexOf(h) + h.length)}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }

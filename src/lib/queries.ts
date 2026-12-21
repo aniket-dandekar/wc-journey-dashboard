@@ -12,7 +12,9 @@ const SESSION_CTE = `
 pp as (select $3::text[] as own, $4::text as net, $5::text as src, $6::text as actor, $7::text as q, $8::text as qlike),
 ev as (
   select id, y, fr, u, e, ts_server, sid, vid,
-    case when jsonb_typeof(e->'tg') = 'object' then e->'tg' end as tg
+    case when jsonb_typeof(e->'tg') = 'object' then e->'tg' end as tg,
+    case when jsonb_typeof(e->'rq') = 'array' then e->'rq'
+         when jsonb_typeof(e->'prev'->'rq') = 'array' then e->'prev'->'rq' end as rq
   from public.wj_events
   where ts_server >= $1 and ts_server < $2 and sid <> '' and sid <> 'TEST'
 ),
@@ -52,9 +54,16 @@ rw as (
     and (ptg is null or not (tg <@ ptg))
   group by sid
 ),
+-- outside hosts with requests in the 10 s before a suspicious event (sensor s0.2+)
+sus as (
+  select sid, array_agg(distinct lower(substring(x->>2 from '^https?://([^/:?#]+)'))) as suspects
+  from ev cross join lateral jsonb_array_elements(rq) x
+  where rq is not null group by sid
+),
 s1 as (
-  select s0.*, coalesce(rw.n_rewrite, 0) as n_rewrite, coalesce(frame_tg, rw.rw_tg) as injected_tg
-  from s0 left join rw using (sid)
+  select s0.*, coalesce(rw.n_rewrite, 0) as n_rewrite, coalesce(frame_tg, rw.rw_tg) as injected_tg,
+    coalesce(sus.suspects, '{}') as suspects
+  from s0 left join rw using (sid) left join sus using (sid)
 ),
 s as (
   select s1.*,
@@ -79,7 +88,7 @@ export type SessionRow = {
   n_wipe: number; n_rewrite: number; n_frame: number; n_injector: number; n_click: number; n_cartw: number;
   injected: boolean; injected_net: string | null; injected_pub: string | null;
   checkout: boolean; cart_token: string | null; checkout_net: string | null; checkout_pub: string | null;
-  hijack: boolean; actors: string[];
+  hijack: boolean; actors: string[]; suspects: string[];
 };
 
 function where(f: Filters): string {
@@ -92,7 +101,7 @@ function where(f: Filters): string {
   if (flag[f.flag]) w.push(flag[f.flag]);
   if (f.net) w.push("(injected_net = $4 or checkout_net = $4)");
   if (f.src) w.push("source = $5");
-  if (f.actor) w.push("$6 = any(actors)");
+  if (f.actor) w.push("($6 = any(actors) or $6 = any(suspects))");
   if (f.device === "mobile") w.push("mob");
   if (f.device === "desktop") w.push("not mob");
   if (f.q) w.push("(sid = $7 or vid = $7 or cart_token = $7 or start_token = $7 or landing ilike $8)");
@@ -150,7 +159,12 @@ export async function getOverview(f: Filters) {
       count(*) filter (where checkout)::int as checkouts, count(*) filter (where hijack)::int as hijacks
     from sx ${w} group by 1 order by 2 desc limit 20`, f);
 
-  return { kpi, series, unit, byNet, actors, sources };
+  const suspects = await run<{ host: string; sessions: number; rewrites: number; wipes: number }>(sql, `with ${SESSION_CTE}
+    select h as host, count(*)::int as sessions, count(*) filter (where n_rewrite > 0)::int as rewrites,
+      count(*) filter (where n_wipe > 0)::int as wipes
+    from sx cross join lateral unnest(suspects) h ${w} group by 1 order by 2 desc limit 25`, f);
+
+  return { kpi, series, unit, byNet, actors, sources, suspects };
 }
 
 export const PAGE_SIZE = 50;
@@ -161,7 +175,7 @@ export async function getSessions(f: Filters, onlyCheckouts = false) {
   if (onlyCheckouts) w = w ? w + " and checkout" : "where checkout";
   const rows = await run<SessionRow & { total: number }>(sql, `with ${SESSION_CTE}
     select sid, vid, t0, t1, n_ev, landing, landing_ref, source, mob, n_wipe, n_rewrite, n_frame, n_injector, n_click,
-      n_cartw, injected, injected_net, injected_pub, checkout, cart_token, checkout_net, checkout_pub, hijack, actors,
+      n_cartw, injected, injected_net, injected_pub, checkout, cart_token, checkout_net, checkout_pub, hijack, actors, suspects,
       count(*) over ()::int as total
     from sx ${w} order by t0 desc limit ${PAGE_SIZE} offset ${(f.page - 1) * PAGE_SIZE}`, f);
   return { rows, total: rows[0]?.total ?? 0 };
@@ -174,7 +188,7 @@ export async function getFacets(f: Filters) {
     select
       coalesce((select array_agg(distinct n order by n) from (select injected_net n from sx union select checkout_net from sx) z where n is not null), '{}') as nets,
       coalesce((select array_agg(distinct source order by source) from sx), '{}') as sources,
-      coalesce((select array_agg(distinct a order by a) from sx, unnest(actors) a), '{}') as actors`, f);
+      coalesce((select array_agg(distinct a order by a) from (select unnest(actors) a from sx union select unnest(suspects) from sx) z), '{}') as actors`, f);
   return r ?? { nets: [], sources: [], actors: [] };
 }
 
@@ -185,7 +199,7 @@ export async function getSessionsAll(f: Filters, onlyCheckouts: boolean) {
   if (onlyCheckouts) w = w ? w + " and checkout" : "where checkout";
   return run<SessionRow>(sql, `with ${SESSION_CTE}
     select sid, vid, t0, t1, n_ev, landing, landing_ref, source, mob, n_wipe, n_rewrite, n_frame, n_injector, n_click,
-      n_cartw, injected, injected_net, injected_pub, checkout, cart_token, checkout_net, checkout_pub, hijack, actors
+      n_cartw, injected, injected_net, injected_pub, checkout, cart_token, checkout_net, checkout_pub, hijack, actors, suspects
     from sx ${w} order by t0 desc limit 20000`, f);
 }
 

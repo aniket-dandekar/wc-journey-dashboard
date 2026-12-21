@@ -3,7 +3,7 @@ import { getSessionsAll } from "@/lib/queries";
 
 const COLS = [
   "sid", "vid", "t0", "t1", "source", "landing", "landing_ref", "mob", "injected", "n_wipe", "n_rewrite", "n_frame",
-  "n_injector", "n_click", "n_cartw", "injected_net", "injected_pub", "checkout", "cart_token", "checkout_net", "checkout_pub", "hijack", "actors",
+  "n_injector", "n_click", "n_cartw", "injected_net", "injected_pub", "checkout", "cart_token", "checkout_net", "checkout_pub", "hijack", "actors", "suspects",
 ] as const;
 
 function cell(v: unknown): string {
