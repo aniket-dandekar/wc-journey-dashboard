@@ -31,19 +31,30 @@ s0 as (
     (array_agg(e->'a' order by ts_server desc, id desc) filter (where y = 'cos'))[1] as co_attrs,
     (array_agg(e->>'tok' order by ts_server desc, id desc) filter (where y = 'cos'))[1] as cart_token,
     (array_agg(e->>'tok' order by ts_server, id) filter (where y = 'cs0'))[1] as start_token,
-    array_agg(tg order by ts_server, id) filter (where tg is not null and (y = 'url'
-        or (y = 'pv' and fr = 0 and coalesce(e->>'ns', '0') <> '1' and coalesce(e->>'nt', '') <> 'back_forward'))) as mid_tgs,
     (array_agg(tg order by ts_server desc, id desc) filter (where tg is not null and y = 'pv' and fr > 0))[1] as frame_tg,
     array_remove(array_agg(distinct case when y in ('net', 'scr') and not (u ~* 'failed\\.js' and u ~* 'id=undefined')
         then lower(substring(u from '^https?://([^/:?#]+)')) end), null) as actors
   from ev group by sid
 ),
+-- tags on the top page, each compared with the tags seen just before it in the same session
+tagev as (
+  select sid, ts_server, id, y, e, tg, lag(tg) over (partition by sid order by ts_server, id) as ptg
+  from ev where tg is not null and fr = 0 and y in ('pv', 'url')
+),
+-- a rewrite = tags ADDED or CHANGED (not just removed) without a real arrival:
+-- not the landing, not back/forward, and not a page reached from another site (a genuine new ad or link click)
+rw as (
+  select sid, count(*)::int as n_rewrite, (array_agg(tg order by ts_server desc, id desc))[1] as rw_tg
+  from tagev
+  where not (y = 'pv' and e->>'ns' = '1')
+    and coalesce(e->>'nt', '') <> 'back_forward'
+    and not (y = 'pv' and coalesce(e->>'r', '') <> '' and e->>'r' !~* '^https?://([^/]*\.)?wonderchef\.com')
+    and (ptg is null or not (tg <@ ptg))
+  group by sid
+),
 s1 as (
-  select s0.*,
-    (select count(*) from unnest(mid_tgs) m where m is distinct from landing_tg)::int as n_rewrite,
-    coalesce(frame_tg, (select m from unnest(mid_tgs) with ordinality x(m, o)
-        where m is distinct from landing_tg order by o desc limit 1)) as injected_tg
-  from s0
+  select s0.*, coalesce(rw.n_rewrite, 0) as n_rewrite, coalesce(frame_tg, rw.rw_tg) as injected_tg
+  from s0 left join rw using (sid)
 ),
 s as (
   select s1.*,

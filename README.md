@@ -41,7 +41,7 @@ Or point `DATABASE_URL` at the real read-only login in `.env.local`.
 `src/lib/queries.ts` builds one summary row per session from the events in the chosen range; `src/lib/classify.ts` holds the network and landing-source rules (SQL). Rules in short:
 
 - **Landing source**: tags on the first page (affiliate network, our Google/Meta ads, CRM), else the referrer (search, social, AI assistant, referral, direct).
-- **Tags rewritten / forced**: tags on a later page or a same-page link change that differ from the landing tags (back/forward excluded).
+- **Tags rewritten / forced**: tags added or changed (not just removed) versus the tags seen just before, on a later page or a same-page link change, without a real arrival from another site (back/forward excluded).
 - **Hidden frame**: a frame added with our site or a click/injector host, or our page reporting from inside a frame.
 - **Injector call**: `save-log`, `error-log`, `log-success`, `failed.js` with a real ID (routine `id=undefined` loads ignored).
 - **Click minted**: VCommission `click_pixel`, Trackier `/click?`, Offer18. Not proof on its own: VCommission's own script does this on genuine landings too.
