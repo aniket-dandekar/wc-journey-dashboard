@@ -7,6 +7,7 @@ const NAV = [
   { href: "/", label: "Overview", icon: "M3 13h4v8H3zm7-6h4v14h-4zm7 3h4v11h-4z" },
   { href: "/sessions", label: "Sessions", icon: "M4 6h16M4 12h16M4 18h10" },
   { href: "/checkouts", label: "Checkouts", icon: "M6 6h15l-1.5 9h-12zM6 6 5 3H2m6 18a1 1 0 1 0 0-2 1 1 0 0 0 0 2zm9 0a1 1 0 1 0 0-2 1 1 0 0 0 0 2z" },
+  { href: "/details", label: "Details", icon: "M4 4h16v16H4zM4 10h16M10 10v10" },
   { href: "/guide", label: "How to read", icon: "M12 17v-1m0-3a2 2 0 1 0-2-2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z" },
 ];
 

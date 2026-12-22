@@ -43,7 +43,7 @@ export function FilterBar({ base, f, facets, show = ["flag", "net", "src", "acto
         </details>
         <span className="ml-auto text-[12px] text-faint tnum">{fmtTime(f.from)} → {fmtTime(f.to)} IST</span>
       </div>
-      <form method="get" action={base} className="mt-3 flex flex-wrap items-end gap-2 border-t border-line pt-3">
+      {show.length > 0 && <form method="get" action={base} className="mt-3 flex flex-wrap items-end gap-2 border-t border-line pt-3">
         <AutoSubmit />
         {f.range !== "24h" && <input type="hidden" name="range" value={f.range} />}
         {f.range === "custom" && <><input type="hidden" name="from" value={toIstInput(f.from)} /><input type="hidden" name="to" value={toIstInput(f.to)} /></>}
@@ -60,7 +60,7 @@ export function FilterBar({ base, f, facets, show = ["flag", "net", "src", "acto
         )}
         <button className="rounded-lg border border-line px-3 py-1.5 text-[12px] font-medium hover:border-accent">Apply</button>
         {active && <Link href={withParams(base, f, { flag: null, net: null, src: null, actor: null, device: null, q: null, page: null })} className="px-2 py-1.5 text-[12px] text-muted underline-offset-2 hover:underline">Clear filters</Link>}
-      </form>
+      </form>}
     </div>
   );
 }

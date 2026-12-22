@@ -237,3 +237,67 @@ export async function getSession(sid: string) {
     { sid: string; t0: Date; n: number; checkout: boolean; wipe: boolean }[];
   return { sid, vid, events, others };
 }
+
+/* ------------------------------------------------------------------ */
+/* Overview: orders first (webhook wj_orders joined to tracked visits) */
+/* ------------------------------------------------------------------ */
+
+/** Hosts we know write tags, mint clicks or stuff cookies. */
+const INJECTOR_HOSTS = `xpdgremote|adzartz|retagdad|fuarden|dspcdn|clixrift|tracktiksolu|o18a|gotrackier|vcommission`;
+
+export type OrderRow = {
+  order_id: string; name: string; created_at: Date; total: number; cancelled: boolean;
+  tag_net: string | null; tag_pub: string | null; sid: string | null;
+  injected_net: string | null; injected_pub: string | null; by: string | null; signs: boolean;
+};
+
+export type InjectorRow = { net: string; pub: string | null; by: string | null; visits: number; checkouts: number; orders: number };
+
+export async function getOrderOverview(f: Filters) {
+  const sql = await db();
+  // the order's own tags: Razorpay's checkout tag (rzp_3p_utm) first, then the order UTM
+  const rzp = (k: string) => `nullif(substring(o.attrs->>'rzp_3p_utm' from '${k}:([^|]+)'), '')`;
+  const rzpObj = `jsonb_strip_nulls(jsonb_build_object('utm_source', ${rzp("utm_source")}, 'utm_medium', ${rzp("utm_medium")}, 'utm_campaign', ${rzp("utm_campaign")}))`;
+  const own = `$3::text[]`;
+  // exact: the script on the call stack when the page was switched (tracker s0.3); else the tag-writing host seen in the visit, marked "(seen)"
+  const byExpr = `coalesce(
+      (select regexp_replace(lower(substring(x from '^https?://([^/:?#]+)')), '^(static-cdn|www|engage|rtb)\\.', '')
+         from public.wj_events n cross join lateral jsonb_array_elements_text(case when jsonb_typeof(n.e->'s') = 'array' then n.e->'s' else '[]'::jsonb end) x
+         where n.sid = sx.sid and n.y = 'nav' and x ~* '${INJECTOR_HOSTS}' limit 1),
+      (select h || ' (seen)' from unnest(array['xpdgremote.com', 'adzartz.com', 'retagdad.com', 'fuarden.pro']) with ordinality as p(h, i)
+         where exists (select 1 from unnest(sx.actors) a where a like '%' || p.h) order by p.i limit 1))`;
+
+  const orders = await run<OrderRow>(sql, `with ${SESSION_CTE},
+    o as (
+      select o.order_id::text, o.name, o.created_at, o.total::float8 as total, o.cancelled_at is not null as cancelled, o.attrs, j.sid
+      from public.wj_orders o left join public.wj_order_journeys j using (order_id)
+      where o.created_at >= $1 and o.created_at < $2
+    ),
+    t as (
+      select o.*, ${netCase(rzpObj)} as rzp_net, ${pubCase(rzpObj)} as rzp_pub, ${netCase("o.attrs")} as utm_net, ${pubCase("o.attrs")} as utm_pub from o
+    )
+    select t.order_id, t.name, t.created_at, t.total, t.cancelled, t.sid,
+      case when rzp_net is not null and rzp_net <> all(${own}) and rzp_net !~ '^Other' then rzp_net
+           when utm_net is not null and utm_net <> all(${own}) and utm_net !~ '^Other' then utm_net end as tag_net,
+      case when rzp_net is not null and rzp_net <> all(${own}) and rzp_net !~ '^Other' then rzp_pub
+           when utm_net is not null and utm_net <> all(${own}) and utm_net !~ '^Other' then utm_pub end as tag_pub,
+      sx.injected_net, sx.injected_pub, coalesce(sx.injected, false) as signs,
+      case when sx.sid is not null then ${byExpr} end as by
+    from t left join sx on sx.sid = t.sid
+    order by t.created_at desc`, f);
+
+  const injectors = await run<InjectorRow>(sql, `with ${SESSION_CTE},
+    k as (
+      select sx.sid, sx.injected_net as net, sx.injected_pub as pub, sx.checkout, ${byExpr} as by,
+        exists (select 1 from public.wj_order_journeys j where j.sid = sx.sid) as ordered
+      from sx where injected_net is not null and injected_net <> all($3::text[]) and injected_net !~ '^Other'
+    )
+    select net, pub, by, count(*)::int as visits, count(*) filter (where checkout)::int as checkouts,
+      count(*) filter (where ordered)::int as orders
+    from k group by 1, 2, 3 order by 4 desc limit 10`, f);
+
+  const [v] = await run<{ visits: number; injected: number }>(sql, `with ${SESSION_CTE}
+    select count(*)::int as visits, count(*) filter (where injected_net is not null and injected_net <> all($3::text[]) and injected_net !~ '^Other')::int as injected from sx`, f);
+
+  return { orders, injectors, visits: v?.visits ?? 0, injectedVisits: v?.injected ?? 0 };
+}
