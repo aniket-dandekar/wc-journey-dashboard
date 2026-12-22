@@ -70,6 +70,16 @@ function describeOnly(y: string, fr: number, u: string | null, e: Record<string,
       if (/\/click(\.php)?\?/i.test(x)) return { cat: "click", title: `Tracking click fired from our page (${h})`, url: x, hosts: [h] };
       return { cat: INJ.test(x) ? "inject" : "click", title: `Request to ${h}${inFrame}`, url: x, hosts: [h] };
     }
+    case "nav": {
+      const scripts = (Array.isArray(e.s) ? (e.s as string[]) : []).filter((x) => !/wonderchef\.com/i.test(hostOf(x)));
+      const how = e.sd === 1 || e.sd === "1" ? "link rewritten in place" : "page sent to a new link";
+      return {
+        cat: "inject",
+        title: e.ui === 1 || e.ui === "1" ? `Shopper opened a tagged link (${how})` : `Script ${how} with tracking tags`,
+        detail: scripts.length ? `Scripts on the call stack: ${scripts.map(hostOf).join(", ")}` : "No outside script on the call stack (inline code or a browser-level navigation)",
+        url: u, tags: tg, list: scripts,
+      };
+    }
     case "scr":
       return { cat: "inject", title: `Injector script added (${hostOf(u)})`, url: u, hosts: [hostOf(u)] };
     case "ifr": {

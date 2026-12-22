@@ -82,6 +82,19 @@ async function Overview({ sp }: { sp: Promise<SP> }) {
         ) : <Empty>No data yet: this needs the updated tracker snippet on the site.</Empty>}
       </Card>
 
+      <Card title="Script that switched the page to a tagged link" sub="Outside scripts on the call stack when the page was sent to a URL with new tracking tags (tracker s0.3 onwards). This names the script, not just who was nearby." className="mt-4">
+        {o.navScripts.length ? (
+          <Table
+            head={["Script", "Tag it wrote", "Sessions", "Times"]}
+            rows={o.navScripts.map((r) => [
+              <span key="s" className="font-mono text-[12px] break-all">{r.script}</span>,
+              r.network ? <NetPill key="n" name={r.network} /> : <span key="n" className="text-muted">–</span>,
+              fmtNum(r.sessions), fmtNum(r.events),
+            ])}
+          />
+        ) : <Empty>No data yet: this needs tracker snippet s0.3 on the site.</Empty>}
+      </Card>
+
       <Card title="Where visitors landed from" sub="Source of the first page of each session (tags, else referrer)" className="mt-4">
         <Table
           head={["Landing source", "Sessions", "With injection signs", "Checkouts", "Checkout tag ≠ landing"]}

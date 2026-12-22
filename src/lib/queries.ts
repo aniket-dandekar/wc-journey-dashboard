@@ -164,7 +164,19 @@ export async function getOverview(f: Filters) {
       count(*) filter (where n_wipe > 0)::int as wipes
     from sx cross join lateral unnest(suspects) h ${w} group by 1 order by 2 desc limit 25`, f);
 
-  return { kpi, series, unit, byNet, actors, sources, suspects };
+  // sensor s0.3+: the script URLs on the call stack when the page was sent to a tagged URL (Navigation API)
+  const navScripts = await run<{ script: string; network: string; sessions: number; events: number }>(sql, `with ${SESSION_CTE},
+    nv as (
+      select n.sid, n.id, lower(coalesce(n.e->'tg'->>'utm_source', '')) as src, x.s as script
+      from public.wj_events n cross join lateral jsonb_array_elements_text(case when jsonb_typeof(n.e->'s') = 'array' then n.e->'s' else '[]'::jsonb end) x(s)
+      where n.y = 'nav' and n.ts_server >= $1 and n.ts_server < $2
+        and lower(substring(x.s from '^https?://([^/:?#]+)')) !~ '(^|\\.)wonderchef\\.com$'
+    )
+    select regexp_replace(script, '[?#].*$', '') as script, ${netCase("jsonb_build_object('utm_source', src)")} as network,
+      count(distinct nv.sid)::int as sessions, count(distinct nv.id)::int as events
+    from nv join sx using (sid) ${w} group by 1, 2 order by 3 desc limit 30`, f);
+
+  return { kpi, series, unit, byNet, actors, sources, suspects, navScripts };
 }
 
 export const PAGE_SIZE = 50;
